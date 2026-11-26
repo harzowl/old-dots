@@ -154,6 +154,26 @@ in
         description = "Extra `docker`/`podman` run arguments.";
       };
 
+      dns = opt "dns" {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [
+          "1.1.1.1"
+          "8.8.8.8"
+        ];
+        description = "DNS servers passed to the container with `--dns`.";
+      };
+
+      hosts = opt "hosts" {
+        type = lib.types.attrsOf lib.types.str;
+        default = { };
+        example = {
+          sonarr = "10.0.0.2";
+          bazarr = "10.0.0.3";
+        };
+        description = "Extra `/etc/hosts` entries as hostname to address; each becomes `--add-host name:address`.";
+      };
+
       gpuPassthrough = opt "gpuPassthrough" {
         type = lib.types.bool;
         default = false;
@@ -393,6 +413,16 @@ in
               lib.optional ((spec.memoryLimit or null) != null) "--memory=${spec.memoryLimit}"
               ++ gpuOptions
               ++ spec.extraOptions
+              ++ lib.concatMap (server: [
+                "--dns"
+                server
+              ]) (spec.dns or [ ])
+              ++ lib.concatLists (
+                lib.mapAttrsToList (host: address: [
+                  "--add-host"
+                  "${host}:${address}"
+                ]) (spec.hosts or { })
+              )
               ++ lib.optionals (network != null) (
                 [ "--network=${network.name}" ]
                 ++ lib.optionals (network.ip != null) [
