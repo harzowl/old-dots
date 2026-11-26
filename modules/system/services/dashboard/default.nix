@@ -1,5 +1,5 @@
 {
   imports = [
-    ./glance
+    ./homarr
   ];
 }

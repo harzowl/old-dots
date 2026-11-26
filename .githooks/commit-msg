@@ -24,7 +24,7 @@ if [[ ! "$subject" =~ $re ]]; then
     printf 'commit-msg: subject is not a Conventional Commit.\n\n'
     printf '  <type>(<optional-scope>): <description>\n\n'
     printf '  type: one of %s\n' "$types"
-    printf '  e.g.  feat(glance): expose theme.custom-css-file\n'
+    printf '  e.g.  feat(service): add an option\n'
     printf '        fix: refuse a raw PAT in the subsonic t parameter\n\n'
     printf 'A type is required and must be followed by a colon and a space. See\n'
     printf 'https://www.conventionalcommits.org/en/v1.0.0/\n'
