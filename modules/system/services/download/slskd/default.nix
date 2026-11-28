@@ -4,7 +4,7 @@ let
 
   defaults = {
     name = "slskd";
-    image = "slskd/slskd:latest";
+    image = "slskd/slskd:0.26.2";
     ports = [ "127.0.0.1:5030:5030" ];
     openFirewall = false;
   };
