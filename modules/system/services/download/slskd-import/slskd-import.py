@@ -105,6 +105,17 @@ def has_audio(path):
     return False
 
 
+def sidecar_only(path):
+    """True when `path` holds files, no audio, and nothing but sidecars."""
+    found = False
+    for _dirpath, _dirnames, filenames in os.walk(path, followlinks=False):
+        for name in filenames:
+            if is_audio(name) or Path(name).suffix.lower() not in SIDECAR_SUFFIXES:
+                return False
+            found = True
+    return found
+
+
 def newest_mtime(path):
     newest = 0.0
     for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
@@ -221,6 +232,41 @@ def remove_tree(path):
         print(f"could not remove stale {path}: {error}", file=sys.stderr)
 
 
+def prune_sidecar_parents(path, complete):
+    """Remove ancestors left holding only sidecars after an album is gone."""
+    directory = path.parent
+    while directory != complete and directory.is_relative_to(complete):
+        if not sidecar_only(directory):
+            break
+        remove_tree(directory)
+        directory = directory.parent
+
+
+def prune_sidecar_roots(complete, max_age):
+    """Remove stale top-level torrent roots that hold nothing but sidecars."""
+    if max_age <= 0:
+        return
+
+    now = time.time()
+    try:
+        top_entries = list(os.scandir(complete))
+    except OSError:
+        return
+
+    for entry in top_entries:
+        if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
+            continue
+        top = Path(entry.path)
+        try:
+            if (top / "directories").is_dir() or not sidecar_only(top):
+                continue
+            newest = newest_mtime(top)
+        except OSError:
+            continue
+        if newest and now - newest > max_age:
+            remove_tree(top)
+
+
 def prune_empty(root):
     for dirpath, dirnames, filenames in os.walk(root, topdown=False, followlinks=False):
         path = Path(dirpath)
@@ -248,6 +294,8 @@ def clean_stale(complete, incomplete, max_age):
             if newest and now - newest > max_age:
                 remove_tree(path)
                 dirnames[:] = []
+                if marked_only:
+                    prune_sidecar_parents(path, complete)
 
 
 def map_remote_path(path, mappings):
@@ -268,15 +316,28 @@ def is_under(path, root):
     return path == root or path.is_relative_to(root)
 
 
-def torrent_matches(album, content_path, mappings):
+def torrent_matches(album, content_path, mappings, download_roots):
     if not content_path:
         return False
     content = Path(content_path)
     mapped = map_remote_path(content, mappings)
-    return mapped == album or mapped.parent == album or content.name == album.name
+    if mapped == album or mapped.parent == album or content.name == album.name:
+        return True
+
+    # A torrent nests the album below its own content root. Accept that root,
+    # but never a shared save path: with subfolders disabled qBittorrent
+    # reports the save path itself, which would match every album below it.
+    if not album.is_relative_to(mapped):
+        return False
+    if not any(
+        mapped != Path(local) and mapped.is_relative_to(Path(local))
+        for _, local in mappings
+    ):
+        return False
+    return not any(is_under(root, mapped) for root in download_roots)
 
 
-def remove_torrents(albums, url, username, password, mappings):
+def remove_torrents(albums, url, username, password, mappings, download_roots=()):
     if not albums:
         return
 
@@ -306,7 +367,12 @@ def remove_torrents(albums, url, username, password, mappings):
         matches = [
             torrent
             for torrent in torrents
-            if torrent_matches(album, torrent.get("content_path"), mappings)
+            if torrent_matches(
+                album,
+                torrent.get("content_path"),
+                mappings,
+                download_roots,
+            )
         ]
         if not matches:
             print(f"no torrent matched {album}")
@@ -451,6 +517,8 @@ def main():
     handled = []
     for complete, incomplete in sources:
         clean_stale(complete, incomplete, args.stale_after)
+        if args.top_level_albums:
+            prune_sidecar_roots(complete, args.stale_after)
         handled.extend(
             scan_source(complete, incomplete, args.beet, args.settle, args.top_level_albums, skip)
         )
@@ -469,6 +537,7 @@ def main():
                 args.qbt_username,
                 password,
                 list(zip(args.qbt_path_remote, args.qbt_path_local)),
+                [root for pair in sources for root in pair],
             )
     return 0
 

@@ -222,7 +222,9 @@ check "two sources imported twice" 2 "$(wc -l <"$BEET_LOG")"
 qbt_root="$tmp/qbt"
 qbt_complete="$qbt_root/torrents/complete"
 qbt_album="$qbt_complete/Artist - Album (2020)"
+qbt_nested="$qbt_complete/Torrent Root/Artist - Nested (2020)"
 make_album "$qbt_album"
+make_album "$qbt_nested"
 mkdir -p "$qbt_root/torrents/incomplete"
 export IMPORTED_DIR="$qbt_root/imported"
 mkdir -p "$IMPORTED_DIR"
@@ -267,7 +269,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "name": "Artist - Album (2020)",
                     "hash": "dummy-hash-DO-NOT-USE",
                     "content_path": "/data/torrents/Artist - Album (2020)",
-                }
+                },
+                {
+                    "name": "Torrent Root",
+                    "hash": "dummy-nested-DO-NOT-USE",
+                    "content_path": "/data/torrents/complete/Torrent Root",
+                },
+                {
+                    "name": "Shared Save",
+                    "hash": "dummy-shared-DO-NOT-USE",
+                    "content_path": "/data/torrents/complete",
+                },
             ]
             self.reply(json.dumps(torrents).encode(), "application/json")
         else:
@@ -306,8 +318,10 @@ else
 fi
 kill "$server_pid" 2>/dev/null || true
 server_pid=""
-check "qbt album imported" 2 "$(find "$IMPORTED_DIR" -name '*.flac' | wc -l)"
+check "qbt album imported" 4 "$(find "$IMPORTED_DIR" -name '*.flac' | wc -l)"
 check "qbt torrent removed" 1 "$(grep -c 'hashes=dummy-hash-DO-NOT-USE' "$tmp/qbt-delete.log")"
+check "qbt nested torrent removed" 1 "$(grep -c 'dummy-nested-DO-NOT-USE' "$tmp/qbt-delete.log")"
+check "qbt shared save root not removed" 0 "$(grep -c 'dummy-shared-DO-NOT-USE' "$tmp/qbt-delete.log")"
 check "qbt files kept" 1 "$(grep -c 'deleteFiles=false' "$tmp/qbt-delete.log")"
 
 # Stale cleanup: old incomplete trees and marked complete albums go, unmarked
@@ -342,6 +356,49 @@ check "unmarked old album kept" 1 "$(test -d "$unmarked" && echo 1 || echo 0)"
 check_absent "stale incomplete removed" "$tmp/incomplete/stale-user"
 check "recent incomplete kept" 1 "$(test -d "$tmp/incomplete/recent-user" && echo 1 || echo 0)"
 check_absent "empty dir removed" "$empty"
+
+# Removing a marked album must also remove a torrent root left holding only
+# sidecars, otherwise the shell lingers and the importer never logs it again.
+complete="$tmp/shell/complete"
+torrent_root="$complete/Torrent Root"
+album="$torrent_root/Artist - Album"
+make_album "$album"
+: >"$torrent_root/cover.jpg"
+printf '%s\n' '{"outcome": "duplicate", "time": "2020-01-01T00:00:00Z"}' >"$album/.slskd-imported"
+find "$torrent_root" -type f -exec touch -d '2 hours ago' {} +
+touch -d '2 hours ago' "$torrent_root" "$album"
+if run_import "$complete" "$tmp/beet-duplicate" --stale-after 1 --top-level-albums >"$tmp/shell.out" 2>&1; then
+  passed=$((passed + 1))
+else
+  echo "FAIL shell: importer exited non-zero" >&2
+  cat "$tmp/shell.out" >&2
+  failed=$((failed + 1))
+fi
+check_absent "stale album removed from torrent root" "$album"
+check_absent "sidecar-only torrent root removed" "$torrent_root"
+
+# A pre-existing sidecar-only shell is pruned once stale; a root holding any
+# non-sidecar file (a video, say) and a fresh shell are left alone.
+complete="$tmp/shells/complete"
+old_shell="$complete/Old Torrent"
+video_root="$complete/Video Torrent"
+recent_shell="$complete/Recent Torrent"
+mkdir -p "$old_shell" "$video_root" "$recent_shell"
+: >"$old_shell/cover.jpg"
+: >"$video_root/movie.mkv"
+: >"$recent_shell/cover.jpg"
+touch -d '2 hours ago' "$old_shell/cover.jpg" "$old_shell"
+touch -d '2 hours ago' "$video_root/movie.mkv" "$video_root"
+if run_import "$complete" "$tmp/beet-duplicate" --stale-after 1 --top-level-albums >"$tmp/shells.out" 2>&1; then
+  passed=$((passed + 1))
+else
+  echo "FAIL shells: importer exited non-zero" >&2
+  cat "$tmp/shells.out" >&2
+  failed=$((failed + 1))
+fi
+check_absent "stale sidecar-only root removed" "$old_shell"
+check "old non-sidecar root kept" 1 "$(test -d "$video_root" && echo 1 || echo 0)"
+check "recent sidecar-only root kept" 1 "$(test -d "$recent_shell" && echo 1 || echo 0)"
 
 # Genuine per-album error: logged, marked, and the run still succeeds.
 complete="$tmp/error/complete"
